@@ -1,0 +1,30 @@
+name: Pretend rollout
+
+on:
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: The full commit id the production branch moved to
+        type: string
+        required: true
+
+permissions: {}
+
+jobs:
+  rollout:
+    if: ${{ vars.PRETEND_ROLLOUT != 'never' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      checks: write
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Write the check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT: ${{ inputs.commit }}
+          MODE: ${{ vars.PRETEND_ROLLOUT }}
+        run: tools/rollout.sh

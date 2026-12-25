@@ -1,0 +1,67 @@
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Where to pretend to deploy
+        type: choice
+        options: [staging, production]
+        default: staging
+      dry_run:
+        description: Dry run (change nothing)
+        type: boolean
+        default: true
+
+permissions: {}
+
+jobs:
+  deploy-staging:
+    if: ${{ github.event_name == 'push' || inputs.environment == 'staging' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: practice-staging
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Move the staging tag
+        env:
+          SHA: ${{ github.sha }}
+          DRY: ${{ inputs.dry_run || false }}
+        run: tools/staging.sh
+
+  staging-tests:
+    needs: deploy-staging
+    if: ${{ !inputs.dry_run }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - run: echo "There is nothing to test."
+
+  # A deploy to production without a promotion, by hand only.
+  deploy:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.environment == 'production' && !inputs.dry_run }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: production
+    concurrency:
+      group: practice-deploy
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Pretend to deploy
+        env:
+          SHA: ${{ github.sha }}
+          FAIL: ${{ vars.PRETEND_FAIL }}
+        run: tools/pretend-deploy.sh

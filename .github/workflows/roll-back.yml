@@ -1,0 +1,80 @@
+name: Roll back production
+run-name: ${{ format('Roll back production to {0}{1}', inputs.to || 'the previous approval', inputs.dry_run && ' (dry run)' || '') }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      to:
+        description: An approved/<n> tag (empty for the previous approval)
+        type: string
+        default: ""
+      dry_run:
+        description: Dry run (only the plan)
+        type: boolean
+        default: true
+
+permissions: {}
+
+concurrency:
+  group: ${{ inputs.dry_run && format('practice-rollback-dry-{0}', github.run_id) || 'practice-rollback' }}
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      status: ${{ steps.plan.outputs.status }}
+      from: ${{ steps.plan.outputs.from }}
+      target: ${{ steps.plan.outputs.target }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Plan
+        id: plan
+        env:
+          TO: ${{ inputs.to }}
+        run: tools/plan.sh
+
+  rollback:
+    needs: plan
+    if: ${{ !inputs.dry_run && needs.plan.outputs.status == 'would-roll-back' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: production
+    permissions:
+      actions: write # starts rollout.yml
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Move the production branch back
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FROM: ${{ needs.plan.outputs.from }}
+          TARGET: ${{ needs.plan.outputs.target }}
+        run: tools/roll-back.sh
+
+  # Not when the run was cancelled: a cancelled run must end as cancelled, not as failed.
+  outcome:
+    needs: [plan, rollback]
+    if: ${{ !cancelled() && !inputs.dry_run }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check that something was rolled back
+        env:
+          PLAN: ${{ needs.plan.result }}
+          STATUS: ${{ needs.plan.outputs.status }}
+          ROLLBACK: ${{ needs.rollback.result }}
+        run: tools/outcome.sh

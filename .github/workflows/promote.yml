@@ -1,0 +1,102 @@
+name: Promote
+run-name: ${{ format('Promote {0}{1}', inputs.sha, inputs.dry_run && ' (dry run)' || '') }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: The full commit id to promote (the one staging has)
+        type: string
+        required: true
+      dry_run:
+        description: Dry run (only the checks)
+        type: boolean
+        default: true
+      allow_deletions:
+        description: The deletions to approve, with commas between them (empty for none)
+        type: string
+        default: ""
+
+permissions: {}
+
+concurrency:
+  group: practice-production
+  cancel-in-progress: false
+
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check the commit
+        env:
+          SHA: ${{ inputs.sha }}
+        run: tools/preflight.sh
+      # Keep this name. The step is skipped when there is nothing to compare.
+      - name: Check the deletions against allow_deletions
+        if: ${{ (vars.PRETEND_DELETIONS != '' && vars.PRETEND_DELETIONS != 'none') || inputs.allow_deletions != '' }}
+        env:
+          WANT: ${{ vars.PRETEND_DELETIONS }}
+          GOT: ${{ inputs.allow_deletions }}
+          DRY: ${{ inputs.dry_run }}
+        run: tools/deletions.sh
+
+  deploy:
+    needs: preflight
+    if: ${{ !inputs.dry_run }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: production
+    concurrency:
+      group: practice-deploy
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Pretend to deploy
+        env:
+          SHA: ${{ inputs.sha }}
+          FAIL: ${{ vars.PRETEND_FAIL }}
+        run: tools/pretend-deploy.sh
+
+  record:
+    needs: deploy
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Record the approved commit
+        env:
+          SHA: ${{ inputs.sha }}
+        run: tools/record.sh
+
+  production-branch:
+    needs: record
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: production
+    permissions:
+      actions: write # starts rollout.yml
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Move the production branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ inputs.sha }}
+        run: tools/move-production.sh
